@@ -63,10 +63,13 @@ export default {
         });
         if(!res.ok){
           if([400,404,429,503].includes(res.status)&&model!==models.at(-1))continue;
-          return reply(res.status===429?429:502);
+          const err=(await res.json().catch(()=>null))?.error;
+          const msg=String(err?.message||"");
+          const reason=/leaked/i.test(msg)?"KEY_LEAKED":/expired/i.test(msg)?"KEY_EXPIRED":/location|region/i.test(msg)?"REGION":/api key|api_key/i.test(msg)?"KEY":/permission/i.test(msg)?"PERMISSION":/thinking/i.test(msg)?"THINKING":/schema/i.test(msg)?"SCHEMA":"API";
+          return reply(res.status===429?429:502,{code:"G"+res.status+"_"+reason});
         }
         const result=(await res.json()).candidates?.[0];
-        if(result?.finishReason!=="STOP")return reply(502);
+        if(result?.finishReason!=="STOP")return reply(502,{code:"INCOMPLETE"});
         const data=JSON.parse(result.content.parts.filter(p=>!p.thought).map(p=>p.text).join(""));
         const raw=chat?data.activities:data,activities={};
         if(!raw||typeof raw!=="object"||Array.isArray(raw))return reply(502);
@@ -79,6 +82,6 @@ export default {
         const memory=typeof data.memory==="string"&&data.memory.length<=100&&input.note.includes(data.memory)?data.memory:"";
         return reply(200,{reply:data.reply,activities,memory,model});
       }
-    }catch{return reply(502)}
+    }catch(e){return reply(502,{code:e.name==="TimeoutError"?"TIMEOUT":e.name==="SyntaxError"?"JSON":"WORKER"})}
   }
 };

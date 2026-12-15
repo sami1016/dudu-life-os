@@ -257,7 +257,7 @@ async function submit(){
     const r=await fetch(apiBase+'/chat',{method:'POST',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
       signal:controller.signal,headers:{Authorization:'Bearer '+session.token,'Content-Type':'application/json'},body:JSON.stringify({note:t,history,context})});
     if(r.status===401){exitDevice();askLogin(true,'登录失效，请重新登录。');throw Error()}
-    if(!r.ok)throw Error(String(r.status));
+    if(!r.ok){const err=await r.json().catch(()=>null);throw Error(r.status===429?'429':err?.code||'HTTP'+r.status)}
     const data=await r.json();
     if(controller.signal.aborted||!data.reply?.trim())throw Error();
     answer=data.reply;input.value='';bubble(t,true);bubble(answer);
@@ -268,7 +268,7 @@ async function submit(){
     }
     try{info.push(record(t,data.activities,d))}catch{info.push('请核对今日记录，自动保存遇到问题。')}
     say(info.filter(Boolean).join(' · '));persist();
-  }catch(e){halt();say((e.message==='429'?'达到免费限额或请求过快。':'连接失败或超时。')+'输入已保留，可重试或切换本地睡眠助手。')}
+  }catch(e){halt();say((e.message==='429'?'达到免费限额或请求过快。':'请求未完成（'+(/^[A-Z0-9_]{2,30}$/.test(e.message)?e.message:'网络或登录异常')+'）。')+'输入已保留，可重试或切换本地睡眠助手。')}
   finally{clearTimeout(timer);busy=false;activeAI=null;lock(false)}
   if(answer&&epoch===id)speak(answer)
 }
