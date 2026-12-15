@@ -52,3 +52,27 @@ assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
 assert.equal(db.prepare('select count(*) n from snapshots').get().n,2);
 a.stop31();b.edit('read',70);await b.sync31();await a.sync31();assert.equal(a.day().read,40);
 console.log('PASS: auth, encryption, isolated slots, CAS, two devices, offline, weekly, skills, conflicts, draft, memory, pause and checkpoint');
+{
+ const {app,get,store}=device();
+ app.Date=class extends Date{constructor(...args){super(...(args.length?args:[2026,11,15,17,0]))}};
+ get('date').value='2026-12-15';get('date').onchange();
+ assert.match(get('eveningAsk').textContent,/几点/);
+ get('note').value='私密日记';get('weekly').value='周二：练琴\n周三：英语';
+ get('end').value='18:30';get('energy').value='充足';app.plan();
+ assert.match(get('plan').textContent,/19:30.*慢练/);
+ get('piano').value='15';app.plan();assert.doesNotMatch(get('plan').textContent,/慢练/);
+ get('sleep').value='5';app.plan();assert.match(get('plan').textContent,/睡得少/);
+ get('end').value='22:30';app.plan();assert.match(get('plan').textContent,/22:30.*休息/);
+ get('wish').value='论文';let payload;
+ app.fetch=async(url,opt)=>{payload=JSON.parse(opt.body);return Response.json({reply:'今晚早点睡',activities:{read:60},memory:'测试'})};
+ const run=get('makeEvening').onclick;
+ await run();
+ assert.match(payload.context,/论文/);assert.doesNotMatch(payload.context,/私密日记|英语口语|周三/);
+ assert.equal(get('plan').textContent,'今晚早点睡');assert.equal(get('read').value,'');
+ assert.equal(store.has('dudu.records.v1'),false);
+ get('energy').value='普通';app.plan();assert.doesNotMatch(get('plan').textContent,/早点睡/);
+ const pending=run();get('wish').value='变化';await pending;assert.match(get('eveningAsk').textContent,/有变化/);
+ app.fetch=async()=>new Response('',{status:429});await run();assert.match(get('eveningAsk').textContent,/受限/);
+ get('date').value='2026-12-14';app.plan();assert.equal(get('eveningActions').hidden,true);
+ console.log('PASS evening planner: timing, sleep, weekly, deduplication, privacy, cache, stale results, quota, other dates')
+}
