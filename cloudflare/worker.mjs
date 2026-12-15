@@ -30,7 +30,7 @@ export default {
     const headers={"Cache-Control":"no-store","Access-Control-Allow-Origin":origin,"Access-Control-Allow-Methods":"POST, OPTIONS","Access-Control-Allow-Headers":"Authorization, Content-Type"};
     const reply=(status,data={})=>Response.json(data,{status,headers});
     const path=new URL(req.url).pathname,chat=path==="/chat";
-    if(!["/session","/extract","/chat"].includes(path))return reply(404);
+    if(!["/session","/extract","/chat","/sync"].includes(path))return reply(404);
     if(req.headers.get("Origin")!==origin)return reply(403);
     if(req.method==="OPTIONS")return new Response(null,{status:204,headers});
     if(req.method!=="POST")return reply(405);
@@ -40,6 +40,7 @@ export default {
       if(stop)return stop;
       if(req.headers.get("Content-Type")?.split(";")[0]!=="application/json")return reply(415);
       const size=Number(req.headers.get("Content-Length"));
+      if(path==="/sync")return await syncData(req,env,reply,size);
       if(!size||size>65536)return reply(413);
       const input=await req.json().catch(()=>null);
       if(typeof input?.note!=="string"||!input.note.trim()||input.note.length>2000)return reply(400);
@@ -94,3 +95,39 @@ export default {
     }catch(e){return reply(502,{code:e.name==="TimeoutError"?"TIMEOUT":e.name==="SyntaxError"?"JSON":"WORKER"})}
   }
 };
+// One private owner. The test slot never shares a row or encryption context with live data.
+async function syncData(req,env,reply,size){
+  if(!env.PRESENT_DB)return reply(503);
+  if(!size||size>1000000)return reply(413);
+  if(!(await env.AI_LIMIT.limit({key:"present-sync"})).success)return reply(429);
+  const body=await req.json().catch(()=>null);
+  if(!body||!["owner","test"].includes(body.slot)||!Number.isSafeInteger(body.rev)||body.rev<0)return reply(400);
+  const db=env.PRESENT_DB;
+  const secret=await crypto.subtle.importKey("raw",encode(env.PRESENT_TOKEN),"HKDF",false,["deriveKey"]);
+  const cipher=await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:encode("present.v3.1"),info:encode(body.slot)},secret,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+  const aad=rev=>encode("present:"+body.slot+":"+rev);
+  const slot=hex(await crypto.subtle.digest("SHA-256",encode("present-slot:"+body.slot+":"+env.PRESENT_TOKEN)));
+  const query=body.data===undefined?"SELECT rev,iv,payload FROM snapshots WHERE slot=?":"SELECT rev FROM snapshots WHERE slot=?";
+  const read=()=>db.prepare(query).bind(slot).first();
+  let row;
+  try{row=await read()}catch(e){
+    if(!String(e).includes("no such table"))throw e;
+    await db.prepare("CREATE TABLE IF NOT EXISTS snapshots(slot TEXT PRIMARY KEY,rev INTEGER NOT NULL,iv BLOB NOT NULL,payload BLOB NOT NULL)").run();
+    row=await read();
+  }
+  const rev=row?.rev||0;
+  if(body.rev!==rev&&body.data!==undefined)return reply(409);
+  if(body.data===undefined){
+    if(!row||body.rev===rev)return reply(200,{rev});
+    const bytes=await crypto.subtle.decrypt({name:"AES-GCM",iv:new Uint8Array(row.iv),additionalData:aad(rev)},cipher,new Uint8Array(row.payload));
+    return reply(200,{rev,data:JSON.parse(new TextDecoder().decode(bytes))});
+  }
+  const x=body.data;
+  if(!x||x.v!==1||!x.records||Array.isArray(x.records)||typeof x.records!=="object"||!Array.isArray(x.facts)||!Array.isArray(x.skills)||!Object.keys(x).every(k=>["v","records","skills","weekly","facts"].includes(k)))return reply(400);
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const encrypted=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:aad(rev+1)},cipher,encode(JSON.stringify(x)));
+  const result=rev===0
+    ?await db.prepare("INSERT OR IGNORE INTO snapshots(slot,rev,iv,payload) VALUES (?,1,?,?)").bind(slot,iv.buffer,encrypted).run()
+    :await db.prepare("UPDATE snapshots SET rev=rev+1,iv=?,payload=? WHERE slot=? AND rev=?").bind(iv.buffer,encrypted,slot,rev).run();
+  return result.meta.changes===1?reply(200,{rev:rev+1}):reply(409);
+}
