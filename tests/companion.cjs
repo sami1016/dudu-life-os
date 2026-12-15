@@ -9,13 +9,13 @@ const app=new Function(src+';return {localDate,tab}')();
 const d=app.localDate(),send=async t=>{get('compInput').value=t;await get('compSend').onclick()};
 (async()=>{
  get('note').value='保留';get('read').value='10';get('save').onclick();
- await send('我喜欢钢琴，今天练琴30分钟，阅读20分钟');
+ await send('我喜欢钢琴。今天练琴30分钟，有一段总弹不顺。阅读20分钟。你觉得呢？');
  const today=()=>JSON.parse(store['dudu.records.v1'])[d];
  console.log(get('compStatus').textContent);
  assert.equal(today().piano,30);assert.equal(today().read,10);assert.equal(today().note,'保留');
  await send('继续');assert.equal(body.history.length,1);assert(body.context.includes('我喜欢钢琴'));
  get('undoLog').onclick();assert.equal(today().piano,undefined);
- await send('计划练琴30分钟');assert.equal(today().piano,undefined);
+ for(const q of ['计划练琴30分钟','我没有练琴30分钟','明天，练琴30分钟','练琴30分钟好吗？','不要记录，练琴30分钟']){await send(q);assert.equal(today().piano,undefined)}
  get('talk').onclick();listener.onresult({results:[[{transcript:'继续聊'}]]});listener.onend();
  await new Promise(resolve=>setImmediate(resolve));assert.equal(spoken.text,'想练哪一段？');const prior=listener;spoken.onend();assert.notEqual(prior,listener);get('talk').onclick();
  for(let i=0;i<20;i++)await send('测试'+i);

@@ -216,9 +216,12 @@ talk.onclick=()=>{
   loop=true;talk.textContent='停止语音';listen()
 };
 function record(t,ai,d){
-  if(!chat.log||d!==localDate()||/昨天|昨日|明天|上周|以前|前天|计划|准备|打算|如果|假如|比如|例如|没|未|想|要|别记|不|[?？]|朋友|同学|他|她/.test(t))return '';
+  if(!chat.log||d!==localDate()||/别记|不要记录|不用记|别保存|不保存|测试数据|举例|假设|如果|假如|比如|例如|朋友|同学|他|她/.test(t))return '';
+  // Reject ambiguous times and intentions within each sentence. An unrelated question or feeling should not cancel a completed activity.
+  const completed=t.split(/(?<=[。！？!?；;\n])/).filter(s=>!/[?？]|昨天|昨日|明天|上周|以前|前天|计划|准备|打算|将要|想要|希望|可能|预计|明早|上次|下次|下周|应该|争取|能否|是否|还没|没能|没有|并未|未完成|取消|差点|差一点/.test(s))
+    .flatMap(s=>s.split(/[,，]/)).filter(s=>!/没|未|想|要|不|建议|目标|预定|打算|或许|本来|吗|么|的话/.test(s)).join('。');
   const old=records[d]||{},patch={},form=$('date').value===d;
-  for(const [k,v] of Object.entries(extractActivities(t))){
+  for(const [k,v] of Object.entries(extractActivities(completed))){
     if(Object.hasOwn(names,k)&&v>0&&v<=(k==='sleep'?24:1440)&&Math.abs((ai?.[k]??-1)-v)<0.006&&old[k]==null&&(!form||$(k).value===''))patch[k]=ai[k];
   }
   if(!Object.keys(patch).length)return '';
@@ -246,7 +249,7 @@ async function submit(){
   if(local()){send();speak(messages.lastChild.textContent);return}
   syncSession();if(!session){halt();return askLogin(true,'登录后再发送，输入会保留。')}
   if(activeAI){halt();return say('请等待上一次请求完成。')}
-  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),32000),id=epoch;
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),39000),id=epoch;
   activeAI=controller;busy=true;
   const lock=v=>{for(const el of [input,btn,mic,mode,$('clearChat'),memo,$('saveMem')])el.disabled=v};
   lock(true);say('正在思考…');

@@ -53,22 +53,27 @@ export default {
       }
       contents.push({role:"user",parts:[{text:chat?JSON.stringify({背景:input.context,本轮:input.note}):input.note}]});
       if(!(await env.AI_LIMIT.limit({key:"present-owner"})).success)return reply(429);
-      const signal=AbortSignal.timeout(26000);
+      const deadline=Date.now()+(chat?33000:21000);
       const models=chat?["gemini-3.8-flash","gemini-3.5-flash-lite","gemini-3.1-flash-lite"]:["gemini-3.1-flash-lite"];
       for(const model of models){
+        const remaining=deadline-Date.now();
+        if(remaining<500)return reply(504,{code:"TIMEOUT"});
+        const signal=AbortSignal.timeout(Math.min(remaining,model===models.at(-1)?remaining:model.includes("lite")?10000:14000));
+        try{
         const res=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",{
           method:"POST",headers:{"x-goog-api-key":env.GEMINI_API_KEY,"Content-Type":"application/json"},signal,
           body:JSON.stringify({systemInstruction:{parts:[{text:chat?prompt:instruction}]},contents,
-            generationConfig:{responseMimeType:"application/json",responseSchema:chat?chatSchema:schema,maxOutputTokens:3072,thinkingConfig:{thinkingLevel:"LOW"}}})
+            generationConfig:{responseMimeType:"application/json",responseSchema:chat?chatSchema:schema,maxOutputTokens:3072,thinkingConfig:{thinkingLevel:model.includes("lite")?"MINIMAL":"LOW"}}})
         });
         if(!res.ok){
-          if([400,404,429,503].includes(res.status)&&model!==models.at(-1))continue;
+          if([400,404,429,500,502,503,504].includes(res.status)&&model!==models.at(-1))continue;
           const err=(await res.json().catch(()=>null))?.error;
           const msg=String(err?.message||"");
           const reason=/leaked/i.test(msg)?"KEY_LEAKED":/expired/i.test(msg)?"KEY_EXPIRED":/location|region/i.test(msg)?"REGION":/api key|api_key/i.test(msg)?"KEY":/permission/i.test(msg)?"PERMISSION":/thinking/i.test(msg)?"THINKING":/schema/i.test(msg)?"SCHEMA":"API";
           return reply(res.status===429?429:502,{code:"G"+res.status+"_"+reason});
         }
         const result=(await res.json()).candidates?.[0];
+        if(result?.finishReason==="MAX_TOKENS"&&model!==models.at(-1))continue;
         if(result?.finishReason!=="STOP")return reply(502,{code:"INCOMPLETE"});
         const data=JSON.parse(result.content.parts.filter(p=>!p.thought).map(p=>p.text).join(""));
         const raw=chat?data.activities:data,activities={};
@@ -81,6 +86,10 @@ export default {
         if(typeof data.reply!=="string"||!data.reply.trim())return reply(502);
         const memory=typeof data.memory==="string"&&data.memory.length<=100&&input.note.includes(data.memory)?data.memory:"";
         return reply(200,{reply:data.reply,activities,memory,model});
+        }catch(error){
+          if(signal.aborted&&model!==models.at(-1))continue;
+          throw error;
+        }
       }
     }catch(e){return reply(502,{code:e.name==="TimeoutError"?"TIMEOUT":e.name==="SyntaxError"?"JSON":"WORKER"})}
   }
