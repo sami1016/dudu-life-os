@@ -18,11 +18,25 @@ global.fetch=async(url,opt)=>{
  const data=b.contents.length===3?{reply:'喜欢什么曲子？',memory:'我喜欢钢琴',activities:{piano:30}}:{sleep:450};
  return Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify(data)}]}}]});
 };
+assert.equal((await run('chat',token,input)).status,429);assert.equal(count,1);
 const r=await (await run('chat',token,input)).json();
-assert.equal(r.model,'gemini-3.5-flash-lite');assert.equal(r.memory,input.note);assert.equal(r.activities.piano,30);
+assert.equal(r.model,'gemini-3.8-flash');assert.equal(r.memory,input.note);assert.equal(r.activities.piano,30);
 assert.deepEqual(await (await run('extract',token,{note:'睡眠'})).json(),{activities:{sleep:7.5}});
 global.fetch=async()=>Response.json({});
 assert.equal((await run('chat',token,input)).status,502);
 env.AI_LIMIT.limit=async()=>({success:false});
 assert.equal((await run('chat',token,input)).status,429);
 console.log('Worker tests passed');
+assert.equal((await run('live',token)).status,429);
+env.AI_LIMIT.limit=async()=>({success:true});
+assert.equal((await run('live','invalid')).status,401);
+global.fetch=async(url,opt)=>{
+ assert.equal(url,'https://generativelanguage.googleapis.com/v1beta/auth_tokens');
+ const b=JSON.parse(opt.body);assert.equal(b.uses,1);
+ assert.equal(b.bidiGenerateContentSetup.model,'models/gemini-4-live');
+ return Response.json({name:'auth_tokens/test',extra:env.GEMINI_API_KEY})
+};
+assert.deepEqual(await (await run('live',token)).json(),{token:'auth_tokens/test',model:'models/gemini-4-live'});
+global.fetch=async()=>new Response(null,{status:429});
+assert.equal((await run('live',token)).status,429);
+console.log('Live token tests passed')
