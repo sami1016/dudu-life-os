@@ -4,7 +4,12 @@
 <div id="compMessages" role="log" aria-live="polite" style="max-height:40vh;overflow:auto"></div>
 <textarea id="compInput" maxlength="2000" aria-label="消息" placeholder="今天练了半小时钢琴，有个地方总是弹错…"></textarea>
 <div style="background:#e6efe9;padding:14px;border-radius:18px;overflow-wrap:anywhere">
-<button id="liveBtn" style="min-height:46px">开启 Live</button><button id="liveDone" hidden>说完了</button><button id="liveCut" hidden>打断</button>
+<button id="liveBtn" style="min-height:46px">开启实时语音</button><button id="liveDone" hidden>说完了</button><button id="liveCut" hidden>打断</button>
+<div id="micPanel" hidden style="margin:10px 0">
+  <div id="liveState" role="status" style="font-weight:600"></div>
+  <meter id="micLevel" aria-label="麦克风音量" min="0" max="100" value="0" style="width:100%;height:18px"></meter>
+  <small id="micHint" style="display:block"></small>
+</div>
 <small id="liveMeter" style="display:block;margin-top:8px"></small>
 <div id="liveCaption" style="white-space:pre-wrap;max-height:10em;overflow:auto"></div><small id="liveSaved"></small>
 <div id="fixturePanel" hidden>仅限合成语音测试 · 选择后发送 Gemini，不记入生活记录<input type="file" id="fixture"><div id="liveReport" style="white-space:pre-wrap"></div></div></div>
@@ -439,9 +444,10 @@ function muteLive(s){
 function stopLive(reason){
   const s=live;if(!s)return;
   live=null;clearInterval(s.timer);s.abort.abort();s.ws?.close();s.stream?.getTracks().forEach(t=>t.stop());
-  muteLive(s);s.node?.disconnect();s.audio?.close().catch(()=>{});
+  muteLive(s);s.source?.disconnect?.();s.node?.disconnect();s.audio?.close().catch(()=>{});
   for(const id of ['compSend','talk','compMic','compInput','mode','mic','liveCut'])$(id).disabled=false;
-  liveBtn.textContent='开启 Live';$('liveDone').hidden=$('liveCut').hidden=true;
+  $('micPanel').hidden=true;$('micLevel').value=0;
+  liveBtn.textContent='开启实时语音';$('liveDone').hidden=$('liveCut').hidden=true;
   if(reason)say(reason+' · 可用普通语音或文字')
 }
 window.stopPresentLive=stopLive;
@@ -449,7 +455,7 @@ window.addEventListener?.('pagehide',()=>stopLive('已退出'));
 window.addEventListener?.('offline',()=>stopLive('网络中断'));
 window.addEventListener?.('storage',e=>{if([sessionKey,'present.share.1',profileKey].includes(e.key))stopLive('设置已变化');if(e.key==='present.share.1')share.checked=e.newValue==='yes';if(e.key===profileKey)try{profile=JSON.parse(e.newValue)||{};paintProfile()}catch{}});
 $('liveDone').onclick=()=>live?.finish();
-$('liveCut').onclick=()=>{if(live){muteLive(live);live.cut=true;say('已停止播放，正在聆听')}};
+$('liveCut').onclick=()=>{if(live){muteLive(live);live.cut=!!live.responding;$('liveCut').hidden=true;live.state('已停止播放，可以继续说话')}};
 liveBtn.onclick=()=>live?stopLive('已结束'):startLive();
 const check=new RegExp('[?&]voiceCheck=').test(location.search);
 $('fixturePanel').hidden=!check;
@@ -464,6 +470,9 @@ async function startLive(file){
   halt();
   const s=live={abort:new AbortController(),queue:new Set(),next:0},start=Date.now(),day=localDate();
   let last=start,ready=false,accounted=0,q='',a='',prevTokens=0,lastVoice=0,first=false,turn=0,calls=[],test=[];
+  const state=s.state=t=>{if(s===live&&$('liveState').textContent!==t)$('liveState').textContent=t};
+  const hint=t=>{if(s===live&&$('micHint').textContent!==t)$('micHint').textContent=t};
+  let lastFrame=0,lastSignal=0,waiting=0,manual=false,started=0,frames=0;
   const log=t=>{if(file)report.textContent+=t+'\n'};
   const save=()=>{localStorage.setItem(usageKey,JSON.stringify(u));showUsage(u)};
   const fail=reason=>{if(s===live){log(reason);stopLive(reason)}};
@@ -472,40 +481,75 @@ async function startLive(file){
     if(live!==s)return;
     const now=Date.now(),elapsed=Math.floor((now-start)/1000);
     if(elapsed>accounted){u.seconds+=elapsed-accounted;accounted=elapsed;try{save()}catch{return fail('无法保存用量')}}
+    if(ready&&!file){
+      if(now-lastFrame>3500)return fail('收音中断，请检查麦克风或蓝牙连接，再重新开启');
+      if(s.audio.state==='suspended'||s.audio.state==='interrupted')s.audio.resume().catch(()=>fail('音频已暂停，请重新开启'));
+      if(!speaking&&!waiting&&!s.queue.size&&!first&&now-lastSignal>4000)
+        hint('没有检测到声音。请检查麦克风是否静音，或点「手动说话」再说。');
+      if(speaking&&now-started>6000)hint('如果已经说完，请点「说完了」发送。');
+      if(speaking&&now-started>60000)endSpeech();
+      if(waiting&&now-waiting>15000)return fail('声音已发送，暂未收到 Gemini 回复，请重试');
+    }
     if(!ready&&elapsed>=25)return fail('连接超时');
     if(now-last>=45000||elapsed>=300||u.seconds>=1200||day!==localDate()||now>=session.expires)fail('空闲、到时或登录过期，已断开')
   }
   function sendLive(message){if(s===live&&s.ws.readyState===1)s.ws.send(JSON.stringify(message))}
-  let lead=[],speaking=false,quiet=0,hits=0,floor=90;
+  let lead=[],speaking=false,quiet=0,hits=0,floor=18,peak=0;
+  function listenState(){
+    if(speaking||waiting||s.queue.size||!ready)return;
+    state('可以说话了');
+    hint('直接说话，停约 1.5 秒自动发送。声音较轻时可点「手动说话」。');
+  }
+  function beginSpeech(byHand){
+    speaking=true;manual=byHand;first=false;waiting=quiet=peak=0;
+    started=lastVoice=last=Date.now();
+    muteLive(s);$('liveCut').hidden=true;
+    sendLive({realtimeInput:{activityStart:{}}});
+    for(const chunk of lead)pcm(chunk);
+    lead=[];$('liveDone').textContent='说完了';
+    state(byHand?'手动收音中':'听到你了 · 正在收音');
+    hint(byHand?'说完请点「说完了」，最长 60 秒。':'自然停顿即可，也可以点「说完了」。');
+  }
   function pcm(buffer){
     sendLive({realtimeInput:{audio:{mimeType:'audio/pcm;rate=16000',data:btoa(String.fromCharCode(...new Uint8Array(buffer)))}}})
   }
   function endSpeech(){
     if(!speaking)return;
-    speaking=false;hits=quiet=0;
-    sendLive({realtimeInput:{activityEnd:{}}});say('思考中…')
+    speaking=manual=false;hits=quiet=0;waiting=Date.now();
+    $('liveDone').textContent='手动说话';
+    sendLive({realtimeInput:{activityEnd:{}}});state('已发送 · 正在等回复');hint('')
   }
-  s.finish=endSpeech;
+  s.finish=()=>{
+    if(!ready)return;
+    if(speaking)return endSpeech();
+    s.audio.resume().catch(()=>fail('音频已暂停，请重新开启'));
+    beginSpeech(true)
+  };
   function transmit(buffer){
     if(!ready||live!==s)return;
     if(s.ws.bufferedAmount>96000)return fail('网络拥堵');
     const samples=new Int16Array(buffer);
     const rms=Math.sqrt(samples.reduce((n,x)=>n+x*x,0)/samples.length);
-    const voiced=rms>Math.max(165,floor*2.6);
+    lastFrame=Date.now();
+    if(!file){
+      if(!frames++)listenState();
+      if(frames%2===1)$('micLevel').value=Math.min(100,Math.round(22*Math.log10(1+rms/5)));
+      if(rms>8)lastSignal=lastFrame;
+    }
+    // Learn room noise slowly. Once speech begins, use a lower release threshold.
+    const threshold=Math.max(34,floor*2.4);
     if(!speaking){
-      lead.push(buffer);if(lead.length>7)lead.shift();
-      if(!voiced)floor=Math.min(420,.95*floor+.05*rms);
-      hits=voiced?hits+1:0;
+      lead.push(buffer);if(lead.length>8)lead.shift();
+      if(rms<threshold)floor=.94*floor+.06*rms;
+      hits=rms>(s.queue.size?Math.max(150,threshold*1.4):threshold)?hits+1:0;
       if(hits<2)return;
-      speaking=true;first=false;lastVoice=last=Date.now();
-      if(s.queue.size)muteLive(s);
-      sendLive({realtimeInput:{activityStart:{}}});
-      for(const chunk of lead)pcm(chunk);
-      lead=[];say('正在聆听…');return
+      beginSpeech(false);peak=rms;return
     }
     pcm(buffer);
+    peak=Math.max(peak*.985,rms);
+    const voiced=rms>Math.max(22,floor*1.6,peak*.15);
     if(voiced){lastVoice=last=Date.now();quiet=0}
-    else if(++quiet>=38)endSpeech()
+    else if(!manual&&++quiet>=38)endSpeech()
   }
   async function playTest(){
     const data=test[turn];if(!data)return fail('测试结束');
@@ -517,18 +561,18 @@ async function startLive(file){
   function output(data){
     if(s.cut||speaking)return;
     if(!first){first=true;u.delay=lastVoice?Date.now()-lastVoice:0;log('首音 '+u.delay+' ms')}
-    last=Date.now();say('正在回复 · 可以直接打断');
+    s.responding=true;$('liveCut').hidden=false;waiting=0;last=Date.now();state('正在回复 · 可以直接打断');hint('');
     if(file)return;
     const pcm=new Int16Array(from64(data).buffer),ctx=s.audio,b=ctx.createBuffer(1,pcm.length,24000);
     b.getChannelData(0).set(Float32Array.from(pcm,x=>x/32768));
     const node=ctx.createBufferSource();node.buffer=b;node.connect(ctx.destination);
-    s.queue.add(node);node.onended=()=>{s.queue.delete(node);if(s===live&&!s.queue.size)say('正在聆听…')};
+    s.queue.add(node);node.onended=()=>{s.queue.delete(node);if(s===live&&!s.queue.size&&!first){$('liveCut').hidden=true;listenState()}};
     s.next=Math.max(ctx.currentTime+.015,s.next);node.start(s.next);s.next+=b.duration
   }
   function receive(m){
     if(s!==live)return;
     if(m.error)return /429|RESOURCE_EXHAUSTED|quota/i.test(JSON.stringify(m.error))?quota():fail('Live 服务错误');
-    if(m.setupComplete){ready=true;last=Date.now();say('正在聆听…');log('已连接 '+(last-start)+' ms');if(file)playTest();return}
+    if(m.setupComplete){ready=true;lastFrame=lastSignal=last=Date.now();$('liveDone').hidden=false;state('已连接 · 正在检查收音');log('已连接 '+(last-start)+' ms');if(file)playTest();return}
     if(m.goAway)return fail('会话即将到期');
     const tokens=m.usageMetadata?.totalTokenCount;
     if(Number.isFinite(tokens)){u.tokens+=Math.max(0,tokens-prevTokens);prevTokens=tokens}
@@ -539,7 +583,7 @@ async function startLive(file){
       sendLive({toolResponse:{functionResponses:list.map(({id,name})=>({id,name,response:{result:'由本机核对。请简短口头回应用户，不承诺保存。'}}))}})
     }
     const c=m.serverContent;if(!c)return;
-    if(c.interrupted){muteLive(s);calls=[];s.cut=false;q=a='';log('中断');say('正在聆听…')}
+    if(c.interrupted){s.responding=false;$('liveCut').hidden=true;muteLive(s);calls=[];s.cut=false;q=a='';log('中断');if(!speaking)listenState()}
     q+=(c.inputTranscription?.text||'');a+=(c.outputTranscription?.text||'');
     caption.textContent=[q,a].filter(Boolean).join('\n');
     for(const p of c.modelTurn?.parts||[])if(p.inlineData?.data)output(p.inlineData.data);
@@ -559,16 +603,17 @@ async function startLive(file){
       }
       q=a='';calls=[];s.cut=false;first=false;if(!speaking)lastVoice=0;
       if(u.rounds>=20)return fail('今日已达 20 轮');
-      if(!s.queue.size)say('正在聆听…');
+      s.responding=false;waiting=0;if(!s.queue.size){$('liveCut').hidden=true;listenState()}
       if(file&&!c.interrupted){turn++;setTimeout(()=>{if(live===s)playTest()},350)}
     }
   }
   try{
     for(const id of ['compSend','talk','compMic','compInput','mode','mic'])$(id).disabled=true;
-    liveBtn.textContent='结束 Live';$('liveDone').hidden=$('liveCut').hidden=false;
-    caption.textContent=report.textContent=$('liveSaved').textContent='';say('连接中…');
+    liveBtn.textContent='结束通话';$('liveDone').hidden=true;$('liveDone').textContent='手动说话';$('liveCut').hidden=true;
+    $('micPanel').hidden=false;state('正在连接…');hint('请允许使用麦克风，等显示「可以说话了」再开口。');
+    caption.textContent=report.textContent=$('liveSaved').textContent='';say('');
     s.timer=setInterval(tick,1000);
-    const ctx=s.audio=new AudioContext({sampleRate:16000});await ctx.resume();
+    const ctx=s.audio=new AudioContext(file?{sampleRate:16000}:undefined);await ctx.resume();
     if(s!==live)return;
     if(file){
       const clips=await Promise.all(JSON.parse(await file.text()).map(async x=>{
@@ -581,9 +626,16 @@ async function startLive(file){
       if(s!==live)return;
       const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
       if(s!==live)return stream.getTracks().forEach(t=>t.stop());
-      s.stream=stream;stream.getAudioTracks()[0].onended=()=>fail('麦克风已关闭');
-      const node=s.node=new AudioWorkletNode(ctx,'present-pcm');node.port.onmessage=e=>transmit(e.data);
-      ctx.createMediaStreamSource(stream).connect(node);node.connect(ctx.destination)
+      s.stream=stream;
+      await ctx.resume();
+      if(s!==live)return;
+      const track=stream.getAudioTracks()[0];
+      track.onmute=()=>hint('麦克风已静音，请检查输入设备。');
+      track.onunmute=()=>listenState();
+      track.onended=()=>fail('麦克风已关闭');
+      const node=s.node=new AudioWorkletNode(ctx,'present-pcm');node.onprocessorerror=()=>fail('麦克风音频处理出错，请重新开启');
+      node.port.onmessage=e=>transmit(e.data);
+      s.source=ctx.createMediaStreamSource(stream);s.source.connect(node);node.connect(ctx.destination)
     }
     if(s!==live)return;
     u.starts++;save();

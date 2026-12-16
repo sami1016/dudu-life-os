@@ -33,7 +33,7 @@ const d=app.localDate(),send=async t=>{get('compInput').value=t;await get('compS
  assert.equal(body.history.length,8);
  get('clearChat').onclick();await send('我的爱好');assert.equal(body.history.length,0);assert(body.context.includes('我喜欢钢琴'));
  let stopped=0,closed=0,ws;
- global.AudioContext=class{createBuffer(){return {getChannelData:()=>new Float32Array(640)}}createBufferSource(){return {connect(){},start(){},stop(){global.cancelled=true}}}audioWorklet={addModule:async()=>{}};resume(){}close(){return Promise.resolve()}createMediaStreamSource(){return {connect(){}}}};
+ global.AudioContext=class{createBuffer(){return {getChannelData:()=>new Float32Array(640)}}createBufferSource(){return {connect(){},start(){},stop(){global.cancelled=true}}}audioWorklet={addModule:async()=>{}};async resume(){}close(){return Promise.resolve()}createMediaStreamSource(){return {connect(){}}}};
  global.AudioWorkletNode=class{constructor(){global.port=this.port}port={};connect(){}disconnect(){}};
  Object.defineProperty(global,'navigator',{value:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop:()=>stopped++}],getAudioTracks:()=>[{}]})}}});
  global.WebSocket=class{constructor(){ws=this;this.readyState=1;this.bufferedAmount=0;this.sent=[]}close(){closed++}send(x){this.sent.push(JSON.parse(x))}};
@@ -49,6 +49,18 @@ const d=app.localDate(),send=async t=>{get('compInput').value=t;await get('compS
  assert.equal(ws.sent.filter(m=>m.realtimeInput?.activityEnd).length,1);
  assert.equal(ws.sent.filter(m=>m.realtimeInput?.activityStart).length,1);
  console.log("PASS: local interruption, 1120ms pause retained, one turn at 1520 ms");
+ feed({serverContent:{turnComplete:true}});
+ for(let i=0;i<20;i++)chunk(0);
+ chunk(68);chunk(70);assert.match(get('liveState').textContent,/听到你了/);
+ for(let i=0;i<38;i++)chunk(0);
+ assert.equal(ws.sent.filter(m=>m.realtimeInput?.activityEnd).length,2);
+ assert.match(get('liveState').textContent,/已发送/);
+ feed({serverContent:{turnComplete:true}});
+ get('liveDone').onclick();assert.match(get('liveState').textContent,/手动收音/);
+ for(let i=0;i<42;i++)chunk(4);
+ assert.equal(ws.sent.filter(m=>m.realtimeInput?.activityEnd).length,2);
+ get('liveDone').onclick();assert.equal(ws.sent.filter(m=>m.realtimeInput?.activityEnd).length,3);
+ console.log('PASS: quiet input, manual start and finish');
  ws.onclose({code:1006,reason:''});assert.equal(stopped,1);assert.equal(closed,1);
  global.fetch=async()=>Response.json({},{status:429});await get('liveBtn').onclick();assert.equal(stopped,2);await get('liveBtn').onclick();assert.equal(stopped,2);
  console.log('PASS: gems, network disconnect, quota lock, mic release');
