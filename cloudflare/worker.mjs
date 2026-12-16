@@ -40,7 +40,7 @@ export default {
       if(stop)return stop;
       if(req.headers.get("Content-Type")?.split(";")[0]!=="application/json")return reply(415);
       const size=Number(req.headers.get("Content-Length"));
-      if(path==="/live")return await issueLive(env,reply);
+      if(path==="/live")return await issueLive(env,reply).catch(e=>reply(502,{code:"LIVE_"+(e.name==="TimeoutError"?"TIMEOUT":e.name==="TypeError"?"FETCH":"SERVICE")}));
       if(path==="/sync")return await syncData(req,env,reply,size);
       if(!size||size>65536)return reply(413);
       const input=await req.json().catch(()=>null);
@@ -136,7 +136,7 @@ async function issueLive(env,reply){
   if(!(await env.AI_LIMIT.limit({key:"present-owner"})).success)return reply(429);
   const now=Date.now(),model="models/gemini-4-live";
   const response=await fetch("https://generativelanguage.googleapis.com/v1beta/auth_tokens",{
-    method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),
+    method:"POST",redirect:"manual",signal:AbortSignal.timeout(10000),
     headers:{"x-goog-api-key":env.GEMINI_API_KEY,"Content-Type":"application/json"},
     body:JSON.stringify({uses:1,expireTime:new Date(now+6*60000).toISOString(),
       newSessionExpireTime:new Date(now+60000).toISOString(),

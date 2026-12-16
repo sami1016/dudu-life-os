@@ -1,6 +1,6 @@
 const fs=require('fs'),assert=require('assert/strict');
 const src=fs.readFileSync('index.html','utf8').split('<script>')[1].split('</script>')[0];
-const el=()=>({style:{},get value(){return this.v??''},set value(x){this.v=String(x)},children:[],append(...x){this.children.push(...x);this.lastChild=x.at(-1)},replaceChildren(){this.children=[]},addEventListener(){},classList:{toggle(){}}});
+const el=()=>({setAttribute(){},style:{setProperty(){}},get value(){return this.v??''},set value(x){this.v=String(x)},children:[],append(...x){this.children.push(...x);this.lastChild=x.at(-1)},replaceChildren(){this.children=[]},addEventListener(){},classList:{toggle(){}}});
 const els={},get=k=>els[k]??=el(),store={};
 let body,spoken,listener;
 Object.assign(global,{document:{getElementById:get,createElement:el,querySelectorAll:()=>[],addEventListener(){}},window:global,location:{search:''},addEventListener(){},confirm:t=>!t.startsWith('阅读'),localStorage:{getItem:k=>store[k]??null,setItem:(k,v)=>store[k]=v},SpeechRecognition:class{start(){listener=this}abort(){}},SpeechSynthesisUtterance:class{constructor(t){this.text=t}},speechSynthesis:{cancel(){},speak(u){spoken=u}},fetch:async(url,opt)=>{body=JSON.parse(opt.body);return Response.json({model:'mock',reply:'想练哪一段？',activities:{piano:30,read:20},memory:'我喜欢钢琴'})}});
@@ -16,12 +16,13 @@ const d=app.localDate(),send=async t=>{get('compInput').value=t;await get('compS
  assert.equal(body.history.length,0);assert(!body.context.includes('IGZO'));get('shareCloud').checked=true;await send('继续');assert.equal(body.history.length,1);assert(body.context.includes('我喜欢钢琴'));
  get('undoLog').onclick();assert.equal(today().piano,undefined);
  for(const q of ['计划练琴30分钟','我没有练琴30分钟','明天，练琴30分钟','练琴30分钟好吗？','不要记录，练琴30分钟']){await send(q);assert.equal(today().piano,undefined)}
- app.record('昨晚快一点睡的，今天八点起床，现在好困。',{},d);assert.equal(today().sleep,7);assert.equal(today().energy,'疲惫');
+ app.record('昨晚快一点睡的。今天 8 点起床。现在好困。',{},d);assert.equal(today().sleep,7);assert.equal(today().energy,'疲惫');
  const multi='上午练了20分钟钢琴，下午又练了30分钟。';app.record(multi,{piano:50},d);assert.equal(today().piano,50);
  app.record(multi,{piano:50},d);assert.equal(today().piano,50);
  app.record('晚上又弹琴10分钟',{piano:10},d);assert.equal(today().piano,60);
  app.record('晚上又弹琴10分钟。',{piano:10},d);assert.equal(today().piano,60);
  get('undoLog').onclick();assert.equal(today().piano,50);assert.equal(today().sleep,7);
+ app.renderAdventure();assert.equal(get('worlds').children.length,7);assert(get('worlds').children[0].innerHTML.includes('5颗紫水晶'));
  await send('添加术语 HEMT');assert(app.background(d).includes('HEMT'));
  get('shareCloud').checked=false;await send('你好');assert.equal(body.history.length,0);assert(!body.context.includes('HEMT'));get('shareCloud').checked=true;
  get('talk').onclick();listener.onresult({results:[[{transcript:'继续聊'}]]});listener.onend();
@@ -29,5 +30,14 @@ const d=app.localDate(),send=async t=>{get('compInput').value=t;await get('compS
  for(let i=0;i<20;i++)await send('测试'+i);
  assert.equal(body.history.length,8);
  get('clearChat').onclick();await send('我的爱好');assert.equal(body.history.length,0);assert(body.context.includes('我喜欢钢琴'));
+ let stopped=0,closed=0,ws;
+ global.AudioContext=class{audioWorklet={addModule:async()=>{}};resume(){}close(){return Promise.resolve()}createMediaStreamSource(){return {connect(){}}}};
+ global.AudioWorkletNode=class{port={};connect(){}disconnect(){}};
+ Object.defineProperty(global,'navigator',{value:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop:()=>stopped++}],getAudioTracks:()=>[{}]})}}});
+ global.WebSocket=class{constructor(){ws=this}close(){closed++}send(){}};
+ global.fetch=async()=>Response.json({model:'models/gemini-4-live',token:'auth_tokens/mock'});
+ await get('liveBtn').onclick();ws.onclose({code:1006,reason:''});assert.equal(stopped,1);assert.equal(closed,1);
+ global.fetch=async()=>Response.json({},{status:429});await get('liveBtn').onclick();assert.equal(stopped,2);await get('liveBtn').onclick();assert.equal(stopped,2);
+ console.log('PASS: gems, network disconnect, quota lock, mic release');
  console.log('Frontend passed: memory, voice, merge, undo, history, 20 rounds');
 })()

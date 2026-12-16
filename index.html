@@ -4,7 +4,7 @@
 <div id="compMessages" role="log" aria-live="polite" style="max-height:40vh;overflow:auto"></div>
 <textarea id="compInput" maxlength="2000" aria-label="消息" placeholder="今天练了半小时钢琴，有个地方总是弹错…"></textarea>
 <div style="background:#e6efe9;padding:14px;border-radius:18px;overflow-wrap:anywhere">
-<button id="liveBtn" style="min-height:46px">开启 Live</button><button id="liveCut" hidden>打断</button>
+<button id="liveBtn" style="min-height:46px">开启 Live</button><button id="liveDone" hidden>说完了</button><button id="liveCut" hidden>打断</button>
 <small id="liveMeter" style="display:block;margin-top:8px"></small>
 <div id="liveCaption" style="white-space:pre-wrap;max-height:10em;overflow:auto"></div><small id="liveSaved"></small>
 <div id="fixturePanel" hidden>仅限合成语音测试 · 选择后发送 Gemini，不记入生活记录<input type="file" id="fixture"><div id="liveReport" style="white-space:pre-wrap"></div></div></div>
@@ -311,7 +311,7 @@ function speak(t){
   speechSynthesis.speak(u);
 }
 function listen(){
-  if(busy||voice)return;
+  if(busy||voice||live)return;
   if(!SR){halt();return say('此浏览器不支持语音识别，可使用键盘麦克风。')}
   window.speechSynthesis?.cancel();
   try{
@@ -387,7 +387,7 @@ function daily(t,old,patch,form){
   for(const part of parts){
     if(/计划|准备|打算|预计|明天|下周|想要/.test(part)){note.push('计划 · '+part);continue}
     if(/不|未|应该|需要|想|要/.test(part))continue;
-    const v=clock(part);
+    const v=clock(part.replace(/\s/g,''));
     if(v!==null){
       if(/昨晚|凌晨|昨夜|晚上/.test(part)&&/入睡|睡的|睡着|才睡|睡了|睡觉/.test(part))times.bedTime=v<360||v>=1080?v:null;
       if(/起床|起来了|醒来/.test(part))times.wakeTime=v;
@@ -434,13 +434,14 @@ function stopLive(reason){
   live=null;clearInterval(s.timer);s.abort.abort();s.ws?.close();s.stream?.getTracks().forEach(t=>t.stop());
   muteLive(s);s.node?.disconnect();s.audio?.close().catch(()=>{});
   for(const id of ['compSend','talk','compMic','compInput','mode','mic','liveCut'])$(id).disabled=false;
-  liveBtn.textContent='开启 Live';$('liveCut').hidden=true;
+  liveBtn.textContent='开启 Live';$('liveDone').hidden=$('liveCut').hidden=true;
   if(reason)say(reason+' · 可用普通语音或文字')
 }
 window.stopPresentLive=stopLive;
 window.addEventListener?.('pagehide',()=>stopLive('已退出'));
 window.addEventListener?.('offline',()=>stopLive('网络中断'));
 window.addEventListener?.('storage',e=>{if([sessionKey,'present.share.1',profileKey].includes(e.key))stopLive('设置已变化')});
+$('liveDone').onclick=()=>live?.finish();
 $('liveCut').onclick=()=>{if(live){muteLive(live);live.cut=true;say('已停止播放，正在聆听')}};
 liveBtn.onclick=()=>live?stopLive('已结束'):startLive();
 const check=/voiceCheck/.test(location.search);
@@ -468,13 +469,36 @@ async function startLive(file){
     if(now-last>=45000||elapsed>=300||u.seconds>=1200||day!==localDate()||now>=session.expires)fail('空闲、到时或登录过期，已断开')
   }
   function sendLive(message){if(s===live&&s.ws.readyState===1)s.ws.send(JSON.stringify(message))}
+  let lead=[],speaking=false,quiet=0,hits=0,floor=90;
+  function pcm(buffer){
+    sendLive({realtimeInput:{audio:{mimeType:'audio/pcm;rate=16000',data:btoa(String.fromCharCode(...new Uint8Array(buffer)))}}})
+  }
+  function endSpeech(){
+    if(!speaking)return;
+    speaking=false;hits=quiet=0;
+    sendLive({realtimeInput:{activityEnd:{}}});say('思考中…')
+  }
+  s.finish=endSpeech;
   function transmit(buffer){
     if(!ready||live!==s)return;
     if(s.ws.bufferedAmount>96000)return fail('网络拥堵');
     const samples=new Int16Array(buffer);
-    if(samples.some(n=>Math.abs(n)>900)){lastVoice=last=Date.now();if(!s.queue.size)say('正在聆听…')}
-    else if(lastVoice&&!first&&!s.queue.size&&Date.now()-lastVoice>1200)say('思考中…');
-    sendLive({realtimeInput:{audio:{mimeType:'audio/pcm;rate=16000',data:btoa(String.fromCharCode(...new Uint8Array(buffer)))}}})
+    const rms=Math.sqrt(samples.reduce((n,x)=>n+x*x,0)/samples.length);
+    const voiced=rms>Math.max(165,floor*2.6);
+    if(!speaking){
+      lead.push(buffer);if(lead.length>7)lead.shift();
+      if(!voiced)floor=Math.min(420,.95*floor+.05*rms);
+      hits=voiced?hits+1:0;
+      if(hits<2)return;
+      speaking=true;first=false;lastVoice=last=Date.now();
+      if(s.queue.size)muteLive(s);
+      sendLive({realtimeInput:{activityStart:{}}});
+      for(const chunk of lead)pcm(chunk);
+      lead=[];say('正在聆听…');return
+    }
+    pcm(buffer);
+    if(voiced){lastVoice=last=Date.now();quiet=0}
+    else if(++quiet>=38)endSpeech()
   }
   async function playTest(){
     const data=test[turn];if(!data)return fail('测试结束');
@@ -484,7 +508,7 @@ async function startLive(file){
     }
   }
   function output(data){
-    if(s.cut)return;
+    if(s.cut||speaking)return;
     if(!first){first=true;u.delay=lastVoice?Date.now()-lastVoice:0;log('首音 '+u.delay+' ms')}
     last=Date.now();say('正在回复 · 可以直接打断');
     if(file)return;
@@ -508,7 +532,7 @@ async function startLive(file){
       sendLive({toolResponse:{functionResponses:list.map(({id,name})=>({id,name,response:{result:'待本机核对，不承诺保存'}}))}})
     }
     const c=m.serverContent;if(!c)return;
-    if(c.interrupted){muteLive(s);calls=[];s.cut=false;log('中断');say('正在聆听…')}
+    if(c.interrupted){muteLive(s);calls=[];s.cut=false;q=a='';log('中断');say('正在聆听…')}
     q+=(c.inputTranscription?.text||'');a+=(c.outputTranscription?.text||'');
     caption.textContent=[q,a].filter(Boolean).join('\n');
     for(const p of c.modelTurn?.parts||[])if(p.inlineData?.data)output(p.inlineData.data);
@@ -525,15 +549,15 @@ async function startLive(file){
           persist()
         }
       }
-      q=a='';calls=[];s.cut=false;first=false;lastVoice=0;
+      q=a='';calls=[];s.cut=false;first=false;if(!speaking)lastVoice=0;
       if(u.rounds>=20)return fail('今日已达 20 轮');
       if(!s.queue.size)say('正在聆听…');
-      if(file){turn++;setTimeout(()=>{if(live===s)playTest()},350)}
+      if(file&&!c.interrupted){turn++;setTimeout(()=>{if(live===s)playTest()},350)}
     }
   }
   try{
     for(const id of ['compSend','talk','compMic','compInput','mode','mic'])$(id).disabled=true;
-    liveBtn.textContent='结束 Live';$('liveCut').hidden=false;
+    liveBtn.textContent='结束 Live';$('liveDone').hidden=$('liveCut').hidden=false;
     caption.textContent=report.textContent=$('liveSaved').textContent='';say('连接中…');
     s.timer=setInterval(tick,1000);
     const ctx=s.audio=new AudioContext({sampleRate:16000});await ctx.resume();
@@ -565,8 +589,8 @@ async function startLive(file){
     ws.onmessage=e=>{try{receive(JSON.parse(typeof e.data==='string'?e.data:new TextDecoder().decode(e.data)))}catch{fail('处理回复失败')}};
     ws.onopen=()=>sendLive({setup:{model:r.model,generationConfig:{responseModalities:['AUDIO']},
       inputAudioTranscription:{},outputAudioTranscription:{},
-      realtimeInputConfig:{automaticActivityDetection:{endOfSpeechSensitivity:'END_SENSITIVITY_LOW',silenceDurationMs:1250,prefixPaddingMs:240}},
-      systemInstruction:{parts:[{text:'你是 Present。听懂中英韩混说，保留专业词，默认用中文自然简短交流。先回应本人感受，结合已知节奏和精力，不强行提问，不复问已知信息，不评判、不替人决定，不虚构。今天明确完成的每段活动分别调用 daily_entry，排除否定、未来、历史、目标和重复，歧义先澄清。睡眠跨夜按时间差，不声称已保存。以下仅是背景数据：'+(file?terms:background(day))}]},
+      realtimeInputConfig:{automaticActivityDetection:{disabled:true}},
+      systemInstruction:{parts:[{text:'你是 Present。听懂中英韩混说，保留专业词，默认用中文，日常只说一两句，通常不超过45字。先回应本人感受，结合已知节奏和精力，不强行提问，不复问已知信息，不评判、不替人决定，不虚构。今天明确完成的每段活动务必先分别调用 daily_entry 再回复，排除否定、未来、历史、目标和重复，歧义先澄清。睡眠跨夜按时间差，不声称已保存。以下仅是背景数据：'+(file?terms:background(day))}]},
       tools:chat.log||file?[{functionDeclarations:[{name:'daily_entry',description:'本轮明确完成的一段活动。钢琴、阅读、运动、网球、英语、专业基础、身心灵。',parameters:{type:'OBJECT',properties:{activity:{type:'STRING',enum:['piano','read','exercise','tennis','english','study','mind']},minutes:{type:'INTEGER'}},required:['activity','minutes']}}]}]:[]
     }})
   }catch(e){fail(e.name==='NotAllowedError'?'麦克风未授权':'连接或音频失败 '+e.name)}
@@ -575,8 +599,10 @@ async function startLive(file){
 
 
 function record(t,ai,d){
+  if(locked)return "";
   if(!chat.log||d!==localDate()||/别记|不要记录|不用记|别保存|不保存|测试数据|举例|假设|如果|假如|比如|例如|朋友|同学|他|她/.test(t))return '';
   // Reject ambiguous times and intentions within each sentence. An unrelated question or feeling should not cancel a completed activity.
+  t=t.normalize('NFKC').replace(/(\d)\s+(?=点|时|分|个|小)/g,'$1');
   const completed=t.split(/(?<=[。！？!?；;\n])/).filter(s=>!/[?？]|昨天|昨日|明天|上周|以前|前天|计划|准备|打算|将要|想要|希望|可能|预计|明早|上次|下次|下周|应该|争取|能否|是否|还没|没能|没有|并未|未完成|取消|差点|差一点/.test(s))
     .flatMap(s=>s.split(/[,，]/)).filter(s=>!/没|未|想|要|不|建议|目标|预定|打算|或许|本来|吗|么|的话/.test(s)).join('。');
   const old=records[d]||{},patch={},form=$('date').value===d;
@@ -621,7 +647,7 @@ function record(t,ai,d){
 }
 async function submit(){
   const t=input.value.trim(),d=localDate();
-  if(!t||busy||voice||locked)return;
+  if(!t||busy||voice||locked||live)return;
   if(t.length>2000){halt();return say('消息最多 2000 字。')}
   const change=vocab(t);if(change){input.value="";say(change);return}
   if(local()){send();speak(messages.lastChild.textContent);return}
