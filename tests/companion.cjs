@@ -13,7 +13,7 @@ const d=app.localDate(),send=async t=>{get('compInput').value=t;await get('compS
  const today=()=>JSON.parse(store['dudu.records.v1'])[d];
  console.log(get('compStatus').textContent);
  assert.equal(today().piano,30);assert.equal(today().read,10);assert.equal(today().note,'保留');
- assert.equal(body.history.length,0);assert(!body.context.includes('IGZO'));get('shareCloud').checked=true;await send('继续');assert.equal(body.history.length,1);assert(body.context.includes('我喜欢钢琴'));
+ assert.equal(body.history.length,0);assert(!body.context.includes('IGZO'));get('shareCloud').checked=true;get('shareCloud').onchange();await send('继续');assert.equal(body.history.length,1);assert(body.context.includes('我喜欢钢琴'));
  get('undoLog').onclick();assert.equal(today().piano,undefined);
  for(const q of ['计划练琴30分钟','我没有练琴30分钟','明天，练琴30分钟','练琴30分钟好吗？','不要记录，练琴30分钟']){await send(q);assert.equal(today().piano,undefined)}
  app.record('昨晚快一点睡的。今天 8 点起床。现在好困。',{},d);assert.equal(today().sleep,7);assert.equal(today().energy,'疲惫');
@@ -24,7 +24,7 @@ const d=app.localDate(),send=async t=>{get('compInput').value=t;await get('compS
  get('undoLog').onclick();assert.equal(today().piano,50);assert.equal(today().sleep,7);
  app.renderAdventure();assert.equal(get('worlds').children.length,7);assert(get('worlds').children[0].innerHTML.includes('5颗紫水晶'));
  await send('添加术语 HEMT');assert(app.background(d).includes('HEMT'));
- get('shareCloud').checked=false;await send('你好');assert.equal(body.history.length,0);assert(!body.context.includes('HEMT'));get('shareCloud').checked=true;
+ get('shareCloud').checked=false;await send('你好');assert.equal(body.history.length,0);assert(!body.context.includes('HEMT'));get('shareCloud').checked=true;get('shareCloud').onchange();
  get('talk').onclick();listener.onresult({results:[[{transcript:'继续聊'}]]});listener.onend();
  await new Promise(resolve=>setImmediate(resolve));assert.equal(spoken.text,'想练哪一段？');const prior=listener;spoken.onend();assert.notEqual(prior,listener);get('talk').onclick();
  for(let i=0;i<20;i++)await send('测试'+i);

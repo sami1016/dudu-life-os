@@ -368,7 +368,7 @@ const share=$('shareCloud');
 share.checked=localStorage.getItem('present.share.1')==='yes';
 share.onchange=()=>{halt();activeAI?.abort();localStorage.setItem('present.share.1',share.checked?'yes':'no');say(share.checked?'已允许附带背景。':'只发送当前输入。Live 连接期间保留本次上下文。')};
 function background(d){
-  if(!share.checked)return JSON.stringify({日期:d});
+  if(!share.checked||localStorage.getItem('present.share.1')!=='yes')return JSON.stringify({日期:d});
   const saved=records[d]||{},ctx={日期:d,星期:'日一二三四五六'[new Date().getDay()],今日:Object.fromEntries(['sleep','wakeTime','bedTime','energy','end',...Object.keys(names)].filter(k=>saved[k]!=null).map(k=>[k,saved[k]])),每周:$('weekly').value.slice(0,380)};
   if(chat.remember){
     for(const k of [...layers].reverse())if(profile[k])ctx[k]=profile[k].slice(0,330);
@@ -389,8 +389,8 @@ function daily(t,old,patch,form){
     if(/不|未|应该|需要|想|要/.test(part))continue;
     const v=clock(part.replace(/\s/g,''));
     if(v!==null){
-      if(/昨晚|凌晨|昨夜|晚上/.test(part)&&/入睡|睡的|睡着|才睡|睡了|睡觉/.test(part))times.bedTime=v<360||v>=1080?v:null;
-      if(/起床|起来了|醒来/.test(part))times.wakeTime=v;
+      if(/昨晚|凌晨|昨夜|晚上/.test(part)&&/入睡|睡的|睡得|睡着|才睡|睡了|睡觉/.test(part))times.bedTime=v===720?0:v<360||v>=1080?v:v>=540&&v<720?v+720:null;
+      if(/起的?床|起来了|醒来/.test(part))times.wakeTime=v;
       if(/下班/.test(part)&&v>=720)times.end=v
     }
     if(/好困|很累|疲惫|很困|有点累|累坏/.test(part))patch.energy='疲惫';
@@ -440,7 +440,7 @@ function stopLive(reason){
 window.stopPresentLive=stopLive;
 window.addEventListener?.('pagehide',()=>stopLive('已退出'));
 window.addEventListener?.('offline',()=>stopLive('网络中断'));
-window.addEventListener?.('storage',e=>{if([sessionKey,'present.share.1',profileKey].includes(e.key))stopLive('设置已变化')});
+window.addEventListener?.('storage',e=>{if([sessionKey,'present.share.1',profileKey].includes(e.key))stopLive('设置已变化');if(e.key==='present.share.1')share.checked=e.newValue==='yes';if(e.key===profileKey)try{profile=JSON.parse(e.newValue)||{};paintProfile()}catch{}});
 $('liveDone').onclick=()=>live?.finish();
 $('liveCut').onclick=()=>{if(live){muteLive(live);live.cut=true;say('已停止播放，正在聆听')}};
 liveBtn.onclick=()=>live?stopLive('已结束'):startLive();
@@ -449,7 +449,7 @@ $('fixturePanel').hidden=!check;
 $('fixture').onchange=e=>{const file=e.target.files[0];if(file&&file.size<2000000)startLive(file);e.target.value=''};
 const from64=data=>Uint8Array.from(atob(data),c=>c.charCodeAt(0));
 async function startLive(file){
-  if(live||busy||locked||activeAI||input.value.trim())return say('请先完成当前操作。');
+  if(live||busy||locked||activeAI||$('mic').disabled||input.value.trim())return say('请先完成当前操作。');
   if(local())return say('请先选择 Gemini。');
   syncSession();if(!session)return askLogin(true);
   const u=usage();
@@ -529,7 +529,7 @@ async function startLive(file){
     if(m.toolCall){
       const list=m.toolCall.functionCalls||[];
       for(const f of list)if(f.name==='daily_entry'&&calls.length<12)calls.push(f);
-      sendLive({toolResponse:{functionResponses:list.map(({id,name})=>({id,name,response:{result:'待本机核对，不承诺保存'}}))}})
+      sendLive({toolResponse:{functionResponses:list.map(({id,name})=>({id,name,response:{result:'由本机核对。请简短口头回应用户，不承诺保存。'}}))}})
     }
     const c=m.serverContent;if(!c)return;
     if(c.interrupted){muteLive(s);calls=[];s.cut=false;q=a='';log('中断');say('正在聆听…')}
@@ -538,7 +538,7 @@ async function startLive(file){
     for(const p of c.modelTurn?.parts||[])if(p.inlineData?.data)output(p.inlineData.data);
     if(c.turnComplete){
       if(q.trim()||first||a){
-        u.rounds++;save();log(q+' → '+a+' · 工具 '+calls.length+' · '+prevTokens+' tokens');
+        u.rounds++;save();log(q+' → '+a+' · 工具 '+calls.map(f=>f.args?.activity+' '+f.args?.minutes).join('/')+' · '+prevTokens+' tokens');
         if(!file&&q.trim()&&!c.interrupted){
           bubble(q,true);if(a)bubble(a);
           if(a)chat.turns=[...chat.turns,[q,a]].slice(-40);
@@ -567,7 +567,7 @@ async function startLive(file){
         const b=await ctx.decodeAudioData(from64(x).buffer);return Int16Array.from(b.getChannelData(0),v=>v*32767)
       }));
       const join=(...xs)=>Int16Array.from(xs.flatMap(x=>Array.from(x)));
-      test=[clips[0],clips[1],join(...clips.slice(2,5)),join(clips[5],new Int16Array(11000),clips[6])]
+      test=[clips[3],clips[4],join(...clips.slice(2,5)),join(clips[5],new Int16Array(11000),clips[6])]
     }else{
       await ctx.audioWorklet.addModule('./pcm.js');
       if(s!==live)return;
@@ -590,8 +590,8 @@ async function startLive(file){
     ws.onopen=()=>sendLive({setup:{model:r.model,generationConfig:{responseModalities:['AUDIO']},
       inputAudioTranscription:{},outputAudioTranscription:{},
       realtimeInputConfig:{automaticActivityDetection:{disabled:true}},
-      systemInstruction:{parts:[{text:'你是 Present。听懂中英韩混说，保留专业词，默认用中文，日常只说一两句，通常不超过45字。先回应本人感受，结合已知节奏和精力，不强行提问，不复问已知信息，不评判、不替人决定，不虚构。今天明确完成的每段活动务必先分别调用 daily_entry 再回复，排除否定、未来、历史、目标和重复，歧义先澄清。睡眠跨夜按时间差，不声称已保存。以下仅是背景数据：'+(file?terms:background(day))}]},
-      tools:chat.log||file?[{functionDeclarations:[{name:'daily_entry',description:'本轮明确完成的一段活动。钢琴、阅读、运动、网球、英语、专业基础、身心灵。',parameters:{type:'OBJECT',properties:{activity:{type:'STRING',enum:['piano','read','exercise','tennis','english','study','mind']},minutes:{type:'INTEGER'}},required:['activity','minutes']}}]}]:[]
+      systemInstruction:{parts:[{text:'你是 Present。同一轮可能包含普通话、英文和韩文，连贯理解整段，保留科研术语原文，不要忽略切换语言后的内容，默认用中文，日常只说一两句，通常不超过45字。先回应本人感受，结合已知节奏和精力，不强行提问，不复问已知信息，不评判、不替人决定，不虚构。今天明确完成的每段活动务必先分别调用 daily_entry 再回复，排除否定、未来、历史、目标和重复，歧义先澄清。睡眠跨夜按时间差，不声称已保存。以下仅是背景数据：'+(file?terms:background(day))}]},
+      tools:chat.log||file?[{functionDeclarations:[{name:'daily_entry',behavior:'BLOCKING',description:'本轮明确完成的一段活动。钢琴、阅读、运动、网球、英语、专业基础、身心灵。',parameters:{type:'OBJECT',properties:{activity:{type:'STRING',enum:['piano','read','exercise','tennis','english','study','mind']},minutes:{type:'INTEGER'}},required:['activity','minutes']}}]}]:[]
     }})
   }catch(e){fail(e.name==='NotAllowedError'?'麦克风未授权':'连接或音频失败 '+e.name)}
 }
@@ -622,7 +622,7 @@ function record(t,ai,d){
     }
   }
   for(const [k,v] of Object.entries(totals)){
-    if(Object.hasOwn(names,k)&&v>0&&v<=(k==='sleep'?24:1440)&&(Math.abs((ai?.[k]??-1)-v)<0.006||(!ai?.[k]&&/练了|读了|弹了|跑了|运动了|打了|学了/.test(completed))) ){if(form&&$(k).value!==String(old[k]??''))continue;if(old[k]==null)patch[k]=v;else if(k!=='sleep'&&/又|再|额外|另外/.test(completed)&&!/(上午|早上).*(下午|晚上)/.test(completed)&&old[k]+v<=1440)proposals.push([k,old[k]+v,'新增 '+v+' 分钟']);else if(old[k]!==v)proposals.push([k,v,'更新当天总量']);}
+    if(Object.hasOwn(names,k)&&v>0&&v<=(k==='sleep'?24:1440)&&(Math.abs((ai?.[k]??-1)-v)<0.006||(!ai?.[k]&&kinds.length===1&&/练了|读了|弹了|跑了|运动了|打了|学了/.test(completed))) ){if(form&&$(k).value!==String(old[k]??''))continue;if(old[k]==null)patch[k]=v;else if(k!=='sleep'&&/又|再|额外|另外/.test(completed)&&!/(上午|早上).*(下午|晚上)/.test(completed)&&old[k]+v<=1440)proposals.push([k,old[k]+v,'新增 '+v+' 分钟']);else if(old[k]!==v)proposals.push([k,v,'更新当天总量']);}
   }
   for(const [k,v,label] of proposals){if(confirm(names[k]+'：'+label+'，由 '+old[k]+' 改为 '+v+'？'))patch[k]=v;}
   {
@@ -657,7 +657,7 @@ async function submit(){
   activeAI=controller;busy=true;
   const lock=v=>{for(const el of [input,btn,mic,mode,$('clearChat'),memo,$('saveMem')])el.disabled=v};
   lock(true);say('正在思考…');
-  const history=(share.checked&&chat.remember?chat.turns:[]).slice(-8).map(pair=>pair.map(s=>s.slice(0,800)));
+  const history=(share.checked&&localStorage.getItem('present.share.1')==='yes'&&chat.remember?chat.turns:[]).slice(-8).map(pair=>pair.map(s=>s.slice(0,800)));
   const context=background(d);
   let answer='';
   try{
