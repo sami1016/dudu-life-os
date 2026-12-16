@@ -32,7 +32,7 @@ env.AI_LIMIT.limit=async()=>({success:true});
 assert.equal((await run('live','invalid')).status,401);
 global.fetch=async(url,opt)=>{
  assert.equal(url,'https://generativelanguage.googleapis.com/v1beta/auth_tokens');
- const b=JSON.parse(opt.body);assert.equal(b.uses,1);
+ const b=JSON.parse(opt.body);assert.equal(b.uses,1);assert.equal(b.fieldMask,"model,generationConfig.responseModalities");
  assert.equal(b.bidiGenerateContentSetup.model,'models/gemini-4-live');
  return Response.json({name:'auth_tokens/test',extra:env.GEMINI_API_KEY})
 };

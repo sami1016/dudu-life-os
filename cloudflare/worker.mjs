@@ -140,7 +140,7 @@ async function issueLive(env,reply){
     headers:{"x-goog-api-key":env.GEMINI_API_KEY,"Content-Type":"application/json"},
     body:JSON.stringify({uses:1,expireTime:new Date(now+6*60000).toISOString(),
       newSessionExpireTime:new Date(now+60000).toISOString(),
-      bidiGenerateContentSetup:{model,generationConfig:{responseModalities:["AUDIO"]}}})
+      fieldMask:"model,generationConfig.responseModalities",bidiGenerateContentSetup:{model,generationConfig:{responseModalities:["AUDIO"]}}})
   });
   if(!response.ok)return reply(response.status===429?429:502,{code:"LIVE_"+response.status});
   const {name}=await response.json();
