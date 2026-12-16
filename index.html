@@ -15,7 +15,7 @@
 <button id="compSave" hidden>确认保存睡眠记录</button><p id="compStatus" role="status"></p>
 <button id="undoLog" hidden>撤销刚才的记录</button>
 <details><summary>个人档案与专业词汇 · 本机</summary>
-<p>每类最多 800 字。清空后保存即可删除。可说“添加术语 HEMT”或“把术语 HEMT 改成 GaN HEMT”。修改后重新连接 Live 生效。</p>
+<p>每类最多 800 字。清空后保存即可删除。也可说“记住沟通偏好，回答简短一点”。词汇可说“添加术语 HEMT”或“把术语 HEMT 改成 GaN HEMT”。修改后重新连接 Live 生效。</p>
 <label>个人档案<textarea maxlength="800" id="layer0"></textarea></label><label>长期目标<textarea maxlength="800" id="layer1"></textarea></label><label>生活规律<textarea maxlength="800" id="layer2"></textarea></label><label>近期动态<textarea maxlength="800" id="layer3"></textarea></label><label>成长记录<textarea maxlength="800" id="layer4"></textarea></label><label>沟通偏好<textarea maxlength="800" id="layer5"></textarea></label><label>专业词汇<textarea maxlength="800" id="layer6"></textarea></label>
 <button id="saveLayers">保存本机档案</button>
 <label>导入本机档案 JSON<input type="file" id="importLayers" accept=".json"></label></details>
@@ -356,6 +356,13 @@ $('importLayers').onchange=async e=>{
   }catch{say('无法读取档案。')}finally{e.target.value=''}
 };
 function vocab(t){
+  const remember=t.match(/^(?:请|帮我)?(?:记住|记下|添加到)(个人档案|长期目标|生活规律|近期动态|成长记录|沟通偏好)[：:，,\s]*(.{1,180}?)。?$/);
+  if(remember){
+    const [,k,value]=remember;
+    const next=[...new Set([...(profile[k]||'').split('\n'),value.trim()].filter(Boolean))].join('\n');
+    if(!confirm('在本机「'+k+'」记住这段话？\n'+value))return '未更改档案。';
+    return saveProfile({...profile,[k]:next})?'已更新本机'+k+'。':'档案未更新。'
+  }
   const add=t.match(/^(?:请|帮我)?(?:添加|新增|记住)(?:专业)?(?:词汇|术语)[：:，\s]*(.{1,60}?)。?$/);
   const edit=t.match(/^(?:请)?把(?:专业)?(?:词汇|术语)\s*(.+?)改成(.{1,60}?)。?$/);
   if(!add&&!edit)return '';
@@ -422,7 +429,7 @@ function usage(){
   return x?.day===localDate()?x:{day:localDate(),rounds:0,seconds:0,tokens:0,starts:0}
 }
 function showUsage(x=usage()){
-  metric.textContent='本机今日 Live · '+x.rounds+'/20 轮 · '+x.seconds+' 秒 · '+x.tokens+' tokens'+(x.delay?' · 首音 '+x.delay+' ms':'')
+  metric.textContent='本机今日 Live · '+x.rounds+'/20 轮 · '+x.seconds+' 秒 · '+x.tokens+' tokens（估计）'+(x.delay?' · 首音 '+x.delay+' ms':'')
 }
 showUsage();
 function muteLive(s){
@@ -444,7 +451,7 @@ window.addEventListener?.('storage',e=>{if([sessionKey,'present.share.1',profile
 $('liveDone').onclick=()=>live?.finish();
 $('liveCut').onclick=()=>{if(live){muteLive(live);live.cut=true;say('已停止播放，正在聆听')}};
 liveBtn.onclick=()=>live?stopLive('已结束'):startLive();
-const check=/voiceCheck/.test(location.search);
+const check=new RegExp('[?&]voiceCheck=').test(location.search);
 $('fixturePanel').hidden=!check;
 $('fixture').onchange=e=>{const file=e.target.files[0];if(file&&file.size<2000000)startLive(file);e.target.value=''};
 const from64=data=>Uint8Array.from(atob(data),c=>c.charCodeAt(0));
@@ -538,6 +545,7 @@ async function startLive(file){
     for(const p of c.modelTurn?.parts||[])if(p.inlineData?.data)output(p.inlineData.data);
     if(c.turnComplete){
       if(q.trim()||first||a){
+        if(a.length>=16&&a.length%2===0&&a.slice(0,a.length/2)===a.slice(a.length/2))a=a.slice(0,a.length/2);
         u.rounds++;save();log(q+' → '+a+' · 工具 '+calls.map(f=>f.args?.activity+' '+f.args?.minutes).join('/')+' · '+prevTokens+' tokens');
         if(!file&&q.trim()&&!c.interrupted){
           bubble(q,true);if(a)bubble(a);
@@ -545,7 +553,7 @@ async function startLive(file){
           const amounts={};
           for(const {args:x} of calls)if(x&&Object.hasOwn(names,x.activity)&&Number.isInteger(x.minutes)&&x.minutes>0)amounts[x.activity]=(amounts[x.activity]||0)+x.minutes;
           const info=vocab(q.trim())||record(q,amounts,day);
-          if(info)$('liveSaved').textContent=info;
+          $('liveSaved').textContent=info||'';
           persist()
         }
       }
@@ -590,7 +598,7 @@ async function startLive(file){
     ws.onopen=()=>sendLive({setup:{model:r.model,generationConfig:{responseModalities:['AUDIO']},
       inputAudioTranscription:{},outputAudioTranscription:{},
       realtimeInputConfig:{automaticActivityDetection:{disabled:true}},
-      systemInstruction:{parts:[{text:'你是 Present。同一轮可能包含普通话、英文和韩文，连贯理解整段，保留科研术语原文，不要忽略切换语言后的内容，默认用中文，日常只说一两句，通常不超过45字。先回应本人感受，结合已知节奏和精力，不强行提问，不复问已知信息，不评判、不替人决定，不虚构。今天明确完成的每段活动务必先分别调用 daily_entry 再回复，排除否定、未来、历史、目标和重复，歧义先澄清。睡眠跨夜按时间差，不声称已保存。以下仅是背景数据：'+(file?terms:background(day))}]},
+      systemInstruction:{parts:[{text:'你是 Present。同一轮可能包含普通话、英文和韩文，连贯理解整段，保留科研术语原文，不要忽略切换语言后的内容，默认用中文，日常只说一两句，通常不超过45字。先回应本人感受，结合已知节奏和精力，不强行提问，不复问已知信息，不评判、不替人决定，不虚构。今天明确完成的每段活动只有在用户明说时长时才调用 daily_entry。科研实验不算专业基础，严禁猜测分钟数；无时长不调用工具，排除否定、未来、历史、目标和重复，歧义先澄清。睡眠跨夜按时间差，不声称已保存。以下仅是背景数据：'+(file?terms:background(day))}]},
       tools:chat.log||file?[{functionDeclarations:[{name:'daily_entry',behavior:'BLOCKING',description:'本轮明确完成的一段活动。钢琴、阅读、运动、网球、英语、专业基础、身心灵。',parameters:{type:'OBJECT',properties:{activity:{type:'STRING',enum:['piano','read','exercise','tennis','english','study','mind']},minutes:{type:'INTEGER'}},required:['activity','minutes']}}]}]:[]
     }})
   }catch(e){fail(e.name==='NotAllowedError'?'麦克风未授权':'连接或音频失败 '+e.name)}
@@ -621,13 +629,15 @@ function record(t,ai,d){
       }
     }
   }
+  // A tool suggestion alone never establishes a duration. Reject unsupported minutes.
+  const unsupported=Object.keys(ai||{}).some(k=>ai[k]>0&&!totals[k]);
   for(const [k,v] of Object.entries(totals)){
     if(Object.hasOwn(names,k)&&v>0&&v<=(k==='sleep'?24:1440)&&(Math.abs((ai?.[k]??-1)-v)<0.006||(!ai?.[k]&&kinds.length===1&&/练了|读了|弹了|跑了|运动了|打了|学了/.test(completed))) ){if(form&&$(k).value!==String(old[k]??''))continue;if(old[k]==null)patch[k]=v;else if(k!=='sleep'&&/又|再|额外|另外/.test(completed)&&!/(上午|早上).*(下午|晚上)/.test(completed)&&old[k]+v<=1440)proposals.push([k,old[k]+v,'新增 '+v+' 分钟']);else if(old[k]!==v)proposals.push([k,v,'更新当天总量']);}
   }
   for(const [k,v,label] of proposals){if(confirm(names[k]+'：'+label+'，由 '+old[k]+' 改为 '+v+'？'))patch[k]=v;}
   {
   }
-  if(!Object.keys(patch).length)return '';
+  if(!Object.keys(patch).length)return unsupported?'没有可核对的完成时长，未记录活动。':kinds.some(k=>ai?.[k]&&Math.abs(ai[k]-totals[k])>0.006)?'听到的时长和计算结果不一致，请确认当天总时长。':'';
   const before=localStorage.getItem(key),after={...records,[d]:{note:'',energy:'未记录',...old,...patch,liveSeen:[...seen,digest].slice(-100).join('|')}};
   if(JSON.stringify(JSON.parse(before||'{}'))!==JSON.stringify(records))return '其他页面有更新，请刷新后核对。';
   const saved=JSON.stringify(after);
